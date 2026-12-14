@@ -47,6 +47,12 @@ Fix:
 - if a tunnel or reverse proxy changes the host name, set the session's public URL
   (`--public-url` or `--cloudflare-hostname`) to the address the phone uses.
 
+If the API answers `{"error": "host not allowed ..."}`, the phone reached the API
+through a host name PhoneCodex does not recognise (for example a custom DNS alias
+or `/etc/hosts` entry). This check blocks DNS-rebinding attacks. Add the name to
+`PHONECODEX_ALLOWED_HOSTS` in `~/.config/phonecodex/env` (comma-separated) and
+restart the index service, or open the session by IP address or MagicDNS name.
+
 ## Proxy Returns `502`
 
 Cause: the proxy is running but `ttyd` or the API server behind it is not.

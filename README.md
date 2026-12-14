@@ -1,5 +1,9 @@
 # PhoneCodex
 
+[![CI](https://github.com/MarkTaylorTsai/phonecodex/actions/workflows/ci.yml/badge.svg)](https://github.com/MarkTaylorTsai/phonecodex/actions/workflows/ci.yml)
+![Python 3.10–3.13](https://img.shields.io/badge/python-3.10%E2%80%933.13-blue)
+![Typed: mypy strict](https://img.shields.io/badge/typed-mypy%20strict-informational)
+
 PhoneCodex exposes `tmux` and Codex-style terminal sessions to a phone through
 `ttyd`, with a mobile toolbar for cursor keys, control keys, capture, copy, and
 phone clipboard paste.
@@ -267,7 +271,28 @@ Built-in protections:
   port on the same host, or its public URL) and returns `403` to other origins;
 - a Cloudflare-mode proxy refuses to start without a password, and other proxies
   print a warning when they run without one;
-- a password set without a user name uses the user name `phonecodex`.
+- a password set without a user name uses the user name `phonecodex`;
+- proxy passwords are stored as salted scrypt hashes. Session files written by
+  PhoneCodex 0.3 or earlier hold an unsalted SHA-256 hash; it keeps working and the
+  proxy replaces it with a scrypt hash after the next successful login
+  (`phonecodex doctor` lists sessions that still have an old hash);
+- the toolbar API refuses requests whose `Host` header is not one of this machine's
+  names, which blocks DNS-rebinding pages. Accepted hosts are IP addresses,
+  `localhost`, the machine's hostname and Tailscale MagicDNS name, each session's
+  public URL or Cloudflare hostname, and anything listed in `PHONECODEX_ALLOWED_HOSTS`.
+
+### Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `PHONECODEX_AUTH_USER` | Proxy Basic-auth user name (default `phonecodex`) |
+| `PHONECODEX_AUTH_PASSWORD` | Proxy Basic-auth password; usually kept in `~/.config/phonecodex/env` (chmod 600) |
+| `PHONECODEX_ALLOWED_HOSTS` | Extra comma-separated host names the toolbar API should answer, e.g. a custom DNS alias |
+| `PHONECODEX_CONFIG_DIR` | Override the config directory (default `~/.config/phonecodex`) |
+| `PHONECODEX_ENV_FILE` | Override the env file path |
+| `PHONECODEX_SERVICE_PATH` | `PATH` used by generated systemd/launchd services |
+
+See `examples/phonecodex-env.example`.
 
 ## Troubleshooting
 
@@ -285,13 +310,27 @@ phonecodex verify --local-test
 
 ```bash
 python3 -m pip install -e '.[dev]'
-python3 -m pyflakes src tests
-python3 -m pytest -q
+make check      # ruff lint + format check, mypy --strict, pytest
 ```
 
+| Command | What it does |
+| --- | --- |
+| `make check` | Everything the CI lint and test jobs run |
+| `make test` | pytest (unit tests and in-process proxy/API integration tests) |
+| `make cov` | pytest with a branch-coverage report |
+| `make lint` | `ruff check` and `ruff format --check` |
+| `make format` | Apply ruff fixes and formatting |
+| `make typecheck` | `mypy --strict` on `src/` |
+| `make build` | Build the sdist and wheel |
+
 The test suite includes an in-process integration test that runs the real API
-server and proxy against a fake ttyd backend. CI also runs
-`phonecodex verify --local-test` with real tmux and ttyd.
+server and proxy against a fake ttyd backend. CI also builds the wheel, installs
+it in a clean venv, and runs `phonecodex verify --local-test` with real tmux and
+ttyd on Ubuntu 24.04.
+
+PhoneCodex drives tmux sessions on the host, so it is not shipped as a Docker image.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## Project Layout
 
@@ -300,6 +339,7 @@ src/phonecodex/
   cli.py       # CLI, service install, deploy commands, verification
   config.py    # config paths, sessions, ports, env file helpers
   deploy.py    # Cloudflare ingress and multi-session helpers
+  passwords.py # salted scrypt password hashing (reads old SHA-256 hashes)
   proxy.py     # authenticated HTTP/WebSocket reverse proxy
   server.py    # index page, toolbar API, tmux key/paste/capture
   services.py  # systemd and launchd templates

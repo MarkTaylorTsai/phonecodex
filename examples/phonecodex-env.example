@@ -1,2 +1,4 @@
 PHONECODEX_AUTH_USER=phonecodex
 PHONECODEX_AUTH_PASSWORD=change-this-long-password
+# Optional: extra host names the toolbar API answers (comma-separated), e.g. a custom DNS alias.
+# PHONECODEX_ALLOWED_HOSTS=devbox.lan
