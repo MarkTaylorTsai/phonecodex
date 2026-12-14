@@ -78,12 +78,12 @@ def patch_cloudflared_config(path: Path, hostname: str, service_url: str) -> Non
 
     for idx, line in enumerate(lines):
         if line.lstrip().startswith("-") and _yaml_value(_item_body(line), "hostname") == hostname:
-            dash_indent = len(_indent(line))
+            dash_width = len(_indent(line))
             key_indent = " " * (len(line) - len(line.lstrip("- ")))
             end = idx + 1
             while end < len(lines):
                 current = lines[end]
-                if current.strip() and (len(_indent(current)) <= dash_indent or current.lstrip().startswith("-")):
+                if current.strip() and (len(_indent(current)) <= dash_width or current.lstrip().startswith("-")):
                     break
                 end += 1
             for offset in range(idx + 1, end):

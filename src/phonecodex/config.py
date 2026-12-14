@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import platform
@@ -8,9 +9,9 @@ import shutil
 import socket
 import subprocess
 import sys
-import errno
-from dataclasses import asdict, dataclass
+from dataclasses import MISSING, asdict, dataclass, fields
 from pathlib import Path
+from typing import Any
 
 DEFAULT_INDEX_PORT = 7680
 DEFAULT_PROXY_PORT = 8780
@@ -51,22 +52,24 @@ class SessionConfig:
     cloudflare_config: str = ""
 
 
+_SESSION_FIELDS = {field.name: field for field in fields(SessionConfig)}
+
+
 def normalize_session(data: dict[str, object]) -> SessionConfig:
-    values = dict(data)
-    values.setdefault("index_port", DEFAULT_INDEX_PORT)
-    values.setdefault("mode", "tailscale")
-    values.setdefault("ttyd_bind_host", "")
-    values.setdefault("api_bind_host", "")
-    values.setdefault("proxy_enabled", False)
-    values.setdefault("proxy_port", 0)
-    values.setdefault("proxy_bind_host", "127.0.0.1")
-    values.setdefault("api_base", "index")
-    values.setdefault("public_url", "")
-    values.setdefault("auth_username", "")
-    values.setdefault("auth_password_hash", "")
-    values.setdefault("cloudflare_tunnel", "")
-    values.setdefault("cloudflare_hostname", "")
-    values.setdefault("cloudflare_config", "")
+    """Build a SessionConfig from session JSON.
+
+    Missing optional keys get their defaults, and keys this version does not
+    know (for example from a newer PhoneCodex) are ignored instead of crashing.
+    """
+
+    values: dict[str, Any] = {key: value for key, value in data.items() if key in _SESSION_FIELDS}
+    missing = [
+        name
+        for name, field in _SESSION_FIELDS.items()
+        if name not in values and field.default is MISSING and field.default_factory is MISSING
+    ]
+    if missing:
+        raise SystemExit("session file is missing: " + ", ".join(missing))
     return SessionConfig(**values)
 
 
@@ -75,8 +78,8 @@ def config_dir() -> Path:
     if override:
         return Path(override).expanduser()
     if os.name == "nt":
-        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        return Path(base) / "phonecodex"
+        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(appdata) / "phonecodex"
     base = os.environ.get("XDG_CONFIG_HOME")
     if base:
         return Path(base) / "phonecodex"
@@ -243,7 +246,7 @@ def local_lan_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("8.8.8.8", 80))
-            return sock.getsockname()[0]
+            return str(sock.getsockname()[0])
     except OSError:
         return "127.0.0.1"
 

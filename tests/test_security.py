@@ -9,9 +9,9 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from helpers import ConfigDirTestCase, free_port
-
 from phonecodex import proxy, server
 from phonecodex.config import SessionConfig, write_session
+from phonecodex.passwords import verify_password
 
 
 class FakeTtyd(BaseHTTPRequestHandler):
@@ -42,7 +42,9 @@ class AuthAndOriginTests(ConfigDirTestCase):
         username, password_hash = proxy.effective_auth(session)
 
         self.assertEqual(username, "phonecodex")
-        self.assertEqual(password_hash, proxy.hash_password("secret"))
+        self.assertTrue(verify_password("secret", password_hash))
+        # The env password is hashed once per process, not on every request.
+        self.assertEqual(proxy.effective_auth(session)[1], password_hash)
 
     def test_malformed_basic_header_is_rejected(self) -> None:
         self.assertFalse(proxy.verify_basic_auth("Basic !!!", "u", proxy.hash_password("p")))

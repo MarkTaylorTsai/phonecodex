@@ -6,9 +6,9 @@ import unittest
 from pathlib import Path
 
 from helpers import ConfigDirTestCase
-
-from phonecodex import cli, proxy
+from phonecodex import cli
 from phonecodex.config import SessionConfig, parse_env_file, read_session
+from phonecodex.passwords import verify_password
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,7 +45,7 @@ class CliTests(ConfigDirTestCase):
 
         password = parse_env_file()["PHONECODEX_AUTH_PASSWORD"]
         self.assertGreater(len(password), 20)
-        self.assertEqual(read_session("pub").auth_password_hash, proxy.hash_password(password))
+        self.assertTrue(verify_password(password, read_session("pub").auth_password_hash))
 
     def test_documented_commands_parse(self) -> None:
         parser = cli.build_parser()

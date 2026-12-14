@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 
 from helpers import ConfigDirTestCase
-
 from phonecodex.deploy import patch_cloudflared_config
 from phonecodex.services import launchd_plist_text, systemd_unit_text
 
@@ -14,8 +13,7 @@ class DeploymentFileTests(ConfigDirTestCase):
     def test_cloudflared_patch_does_not_confuse_hostname_prefixes(self) -> None:
         path = Path(self.temp.name) / "config.yml"
         path.write_text(
-            "ingress:\n  - hostname: aa.example.com\n    service: http://127.0.0.1:1\n"
-            "  - service: http_status:404\n",
+            "ingress:\n  - hostname: aa.example.com\n    service: http://127.0.0.1:1\n  - service: http_status:404\n",
             encoding="utf-8",
         )
 

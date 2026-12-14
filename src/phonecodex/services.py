@@ -7,7 +7,7 @@ from xml.sax.saxutils import escape
 def systemd_quote(arg: str) -> str:
     """Quote one ExecStart argument for systemd; systemd specifiers like %i stay live."""
 
-    if arg and not any(char in arg for char in ' \t"\'\\;$'):
+    if arg and not any(char in arg for char in " \t\"'\\;$"):
         return arg
     escaped = arg.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$")
     return f'"{escaped}"'

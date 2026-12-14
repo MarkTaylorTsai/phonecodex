@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import html
 import http.server
+import ipaddress
 import json
+import os
+import socket
 import socketserver
 import subprocess
+import threading
+import time
 import urllib.parse
 
 from .config import (
@@ -15,7 +20,9 @@ from .config import (
     default_bind_host,
     display_host_for_session,
     find_session_by_port,
+    parse_env_file,
     read_session,
+    tailscale_dns_name,
 )
 from .toolbar import toolbar_js
 
@@ -131,6 +138,82 @@ def _split_host(value: str) -> tuple[str, int | None]:
         return (parsed.hostname or "").lower(), None
 
 
+_MACHINE_NAMES_TTL = 60.0
+_machine_names_lock = threading.Lock()
+_machine_names_cache: tuple[float, frozenset[str]] = (0.0, frozenset())
+
+
+def _machine_host_names() -> frozenset[str]:
+    """Names this machine answers to: its hostname and its Tailscale MagicDNS name.
+
+    Looking up the MagicDNS name runs ``tailscale status``, so the result is
+    cached for a minute.
+    """
+
+    global _machine_names_cache
+    with _machine_names_lock:
+        stamp, names = _machine_names_cache
+        if names and time.monotonic() - stamp < _MACHINE_NAMES_TTL:
+            return names
+        found = {"localhost"}
+        hostname = socket.gethostname().strip().lower()
+        if hostname:
+            found.update({hostname, f"{hostname}.local"})
+        dns_name = tailscale_dns_name().strip().lower().rstrip(".")
+        if dns_name:
+            found.add(dns_name)
+        names = frozenset(found)
+        _machine_names_cache = (time.monotonic(), names)
+        return names
+
+
+def extra_allowed_hosts() -> set[str]:
+    """Host names from ``PHONECODEX_ALLOWED_HOSTS`` (environment or env file), comma-separated."""
+
+    raw = os.environ.get("PHONECODEX_ALLOWED_HOSTS") or parse_env_file().get("PHONECODEX_ALLOWED_HOSTS", "")
+    return {item.strip().lower().rstrip(".") for item in raw.split(",") if item.strip()}
+
+
+def host_allowed(
+    host_header: str,
+    sessions: list[SessionConfig] | None = None,
+    *,
+    machine_names: frozenset[str] | None = None,
+    extra_hosts: set[str] | None = None,
+) -> bool:
+    """Decide whether the API should answer a request sent to ``host_header``.
+
+    This blocks DNS rebinding: a page on an attacker's domain that re-points
+    its DNS name at this machine still sends its own name as Host, so the
+    request is refused. IP addresses, localhost, this machine's hostname and
+    MagicDNS name, the hosts of session public URLs and Cloudflare hostnames,
+    and anything in ``PHONECODEX_ALLOWED_HOSTS`` are accepted. A request with
+    no Host header (HTTP/1.0 clients) is allowed; browsers always send one.
+    """
+
+    if not host_header.strip():
+        return True
+    host, _ = _split_host(host_header)
+    host = host.rstrip(".")
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    for session in all_sessions() if sessions is None else sessions:
+        if session.public_url and (urllib.parse.urlsplit(session.public_url).hostname or "").lower() == host:
+            return True
+        if session.cloudflare_hostname and session.cloudflare_hostname.strip().lower().rstrip(".") == host:
+            return True
+    if host in (extra_allowed_hosts() if extra_hosts is None else extra_hosts):
+        return True
+    return host in (_machine_host_names() if machine_names is None else machine_names)
+
+
 def origin_allowed(origin: str, host_header: str, sessions: list[SessionConfig] | None = None) -> bool:
     """Decide whether a browser Origin may call the toolbar API.
 
@@ -162,6 +245,29 @@ def origin_allowed(origin: str, host_header: str, sessions: list[SessionConfig] 
     return False
 
 
+def session_url(session: SessionConfig) -> str:
+    """The URL a phone should open for a session."""
+
+    if session.public_url:
+        return session.public_url.rstrip("/")
+    port = session.proxy_port if session.proxy_enabled else session.port
+    return f"http://{display_host_for_session(session)}:{port}/"
+
+
+def session_row(session: SessionConfig) -> str:
+    """One HTML table row for the session index page; every value is escaped once."""
+
+    return (
+        "<tr>"
+        f'<td><a href="{html.escape(session_url(session))}">{html.escape(session.name)}</a></td>'
+        f"<td>{session.port}</td>"
+        f"<td>{html.escape(active_state(session))}</td>"
+        f"<td>{html.escape(session.workdir)}</td>"
+        f"<td><code>phonecodex attach {html.escape(session.name)}</code></td>"
+        "</tr>"
+    )
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     index_port = DEFAULT_INDEX_PORT
 
@@ -171,9 +277,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def origin_ok(self) -> bool:
         return origin_allowed(self.request_origin(), self.headers.get("Host", ""))
 
+    def host_ok(self) -> bool:
+        if host_allowed(self.headers.get("Host", "")):
+            return True
+        self.send_json(403, {"error": "host not allowed; add it to PHONECODEX_ALLOWED_HOSTS"})
+        return False
+
     def add_cors_headers(self) -> None:
         origin = self.request_origin()
-        if not origin or not self.origin_ok():
+        if not origin or not host_allowed(self.headers.get("Host", "")) or not self.origin_ok():
             return
         self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Vary", "Origin")
@@ -209,11 +321,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return payload
 
     def do_OPTIONS(self) -> None:
+        if not self.host_ok():
+            return
         self.send_response(204)
         self.add_cors_headers()
         self.end_headers()
 
     def do_GET(self) -> None:
+        if not self.host_ok():
+            return
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path.startswith("/api/") and not self.origin_ok():
             self.send_json(403, {"error": "origin not allowed"})
@@ -262,22 +378,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
             return
 
-        rows = "\n".join(
-            (
-                lambda url: "<tr>"
-                f"<td><a href=\"{html.escape(url)}\">{html.escape(session.name)}</a></td>"
-                f"<td>{session.port}</td>"
-                f"<td>{html.escape(active_state(session))}</td>"
-                f"<td>{html.escape(session.workdir)}</td>"
-                f"<td><code>phonecodex attach {html.escape(session.name)}</code></td>"
-                "</tr>"
-            )(
-                session.public_url.rstrip("/")
-                if session.public_url
-                else f"http://{html.escape(display_host_for_session(session))}:{session.proxy_port if session.proxy_enabled else session.port}/"
-            )
-            for session in all_sessions()
-        )
+        rows = "\n".join(session_row(session) for session in all_sessions())
         body = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -307,6 +408,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return
 
     def do_POST(self) -> None:
+        if not self.host_ok():
+            return
         parsed = urllib.parse.urlparse(self.path)
         if not self.origin_ok():
             self.send_json(403, {"error": "origin not allowed"})
