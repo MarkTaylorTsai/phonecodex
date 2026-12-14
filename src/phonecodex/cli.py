@@ -48,7 +48,7 @@ from .config import (
     write_session,
 )
 from .deploy import hostname_for_session, multi_session_name, patch_cloudflared_config
-from .proxy import hash_password, serve_proxy
+from .proxy import DEFAULT_AUTH_USER, hash_password, serve_proxy
 from .server import serve_index
 from .services import launchd_plist_text, systemd_unit_text
 from .toolbar import toolbar_js
@@ -365,7 +365,7 @@ def create_session(args: argparse.Namespace, *, codex: bool = False, expose: boo
         die(f"--mode must be one of: {', '.join(sorted(DEPLOYMENT_MODES))}")
 
     workdir = Path(args.directory or os.getcwd()).expanduser()
-    if expose and not args.directory:
+    if expose and not args.directory and command_exists("tmux"):
         result = subprocess.run(
             ["tmux", "display-message", "-p", "-t", name, "#{pane_current_path}"],
             check=False,
@@ -425,6 +425,7 @@ def create_session(args: argparse.Namespace, *, codex: bool = False, expose: boo
     print(f"{session.name}  {session_url(session)}  {session.workdir}")
     if generated_password:
         print(f"generated proxy auth: {auth_user}:{generated_password}")
+        maybe_write_generated_env(auth_user, generated_password)
 
 
 def cmd_install(args: argparse.Namespace) -> None:
@@ -495,6 +496,17 @@ def wait_for_port(port: int, timeout: float = 8) -> bool:
         except OSError:
             time.sleep(0.1)
     return False
+
+
+def api_check_url(session: SessionConfig) -> str:
+    if session.proxy_enabled:
+        return session_url(session).rstrip("/") + "/mobile-toolbar.js"
+    host = session.api_bind_host
+    if not host or host in {"0.0.0.0", "::"}:
+        host = "127.0.0.1" if session.mode == "local" else display_host()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{session.index_port}/mobile-toolbar.js"
 
 
 def print_checks(checks: list[tuple[str, bool, str]]) -> None:
@@ -639,19 +651,21 @@ def cmd_verify(args: argparse.Namespace) -> None:
         checks.append(("proxy API base is origin", "location.origin" in index_html, "location.origin"))
     if not args.skip_network:
         urls = [(session_url(session), "running page contains toolbar")]
-        api_url = session_url(session).rstrip("/") + "/mobile-toolbar.js" if session.proxy_enabled else f"http://{display_host()}:{session.index_port}/mobile-toolbar.js"
-        urls.append((api_url, "toolbar API endpoint serves buttons"))
+        urls.append((api_check_url(session), "toolbar API endpoint serves buttons"))
         for url, label in urls:
             try:
                 request = urllib.request.Request(url)
-                if session.auth_username and args.auth_password:
-                    request.add_header("Authorization", basic_auth_header(session.auth_username, args.auth_password))
+                if args.auth_password:
+                    request.add_header(
+                        "Authorization",
+                        basic_auth_header(session.auth_username or DEFAULT_AUTH_USER, args.auth_password),
+                    )
                 with urllib.request.urlopen(request, timeout=2) as response:
                     page = response.read(2_000_000).decode("utf-8", errors="replace")
                 checks.append((label, "pcx-toolbar" in page, url))
             except (OSError, urllib.error.URLError) as error:
                 detail = f"{url} ({error})"
-                if session.auth_username and not args.auth_password:
+                if session.proxy_enabled and not args.auth_password:
                     detail += " - pass --auth-password for authenticated proxies"
                 checks.append((label.replace("contains", "reachable"), False, detail))
     print_checks(checks)
