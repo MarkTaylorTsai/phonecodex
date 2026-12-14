@@ -123,11 +123,60 @@ class ReusableThreadingTCPServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+def _split_host(value: str) -> tuple[str, int | None]:
+    parsed = urllib.parse.urlsplit("//" + value.strip())
+    try:
+        return (parsed.hostname or "").lower(), parsed.port
+    except ValueError:
+        return (parsed.hostname or "").lower(), None
+
+
+def origin_allowed(origin: str, host_header: str, sessions: list[SessionConfig] | None = None) -> bool:
+    """Decide whether a browser Origin may call the toolbar API.
+
+    The API can type into terminals, so it only answers pages that PhoneCodex
+    itself serves: a session's ttyd or proxy port on the same host the request
+    was sent to, or a session's configured public URL. Requests without an
+    Origin header (curl, the CLI, the proxy after its own check) are allowed.
+    """
+
+    if not origin:
+        return True
+    parsed = urllib.parse.urlsplit(origin)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    try:
+        origin_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return False
+    origin_host = parsed.hostname.lower()
+    request_host, _ = _split_host(host_header)
+    for session in all_sessions() if sessions is None else sessions:
+        if session.public_url:
+            public = urllib.parse.urlsplit(session.public_url)
+            if public.scheme == parsed.scheme and public.netloc.lower() == parsed.netloc.lower():
+                return True
+        session_ports = {session.port, session.proxy_port} - {0}
+        if origin_host == request_host and origin_port in session_ports:
+            return True
+    return False
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     index_port = DEFAULT_INDEX_PORT
 
+    def request_origin(self) -> str:
+        return self.headers.get("Origin", "") if self.headers else ""
+
+    def origin_ok(self) -> bool:
+        return origin_allowed(self.request_origin(), self.headers.get("Host", ""))
+
     def add_cors_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self.request_origin()
+        if not origin or not self.origin_ok():
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
@@ -145,11 +194,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_text(status, json.dumps(payload), "application/json; charset=utf-8")
 
     def read_json(self) -> dict[str, object]:
-        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError as error:
+            raise ValueError("invalid Content-Length") from error
+        if length < 0:
+            raise ValueError("invalid Content-Length")
         if length > MAX_PASTE_BYTES + 8192:
             raise ValueError("request is too large")
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8") or "{}")
+        payload = json.loads(raw.decode("utf-8") or "{}")
+        if not isinstance(payload, dict):
+            raise ValueError("request body must be a JSON object")
+        return payload
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
@@ -158,6 +215,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/api/") and not self.origin_ok():
+            self.send_json(403, {"error": "origin not allowed"})
+            return
 
         if parsed.path == "/mobile-toolbar.js":
             self.send_text(200, toolbar_js(self.index_port), "application/javascript; charset=utf-8")
@@ -248,9 +308,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if not self.origin_ok():
+            self.send_json(403, {"error": "origin not allowed"})
+            return
         try:
             payload = self.read_json()
-        except (ValueError, json.JSONDecodeError) as error:
+        except (ValueError, UnicodeDecodeError) as error:
             self.send_json(400, {"error": str(error)})
             return
 
