@@ -48,7 +48,8 @@ from .config import (
     write_session,
 )
 from .deploy import hostname_for_session, multi_session_name, patch_cloudflared_config
-from .proxy import hash_password, serve_proxy
+from .passwords import needs_rehash
+from .proxy import DEFAULT_AUTH_USER, hash_password, serve_proxy
 from .server import serve_index
 from .services import launchd_plist_text, systemd_unit_text
 from .toolbar import toolbar_js
@@ -210,7 +211,9 @@ def start_session_service(session: SessionConfig) -> None:
     system = platform.system().lower()
     if system == "linux" and command_exists("systemctl"):
         if not (unit_dir() / "phonecodex@.service").exists():
-            install_systemd(session.index_port, session.api_bind_host or bind_host_for_mode(session.mode), start_index=False)
+            install_systemd(
+                session.index_port, session.api_bind_host or bind_host_for_mode(session.mode), start_index=False
+            )
         run(["systemctl", "--user", "enable", "--now", f"phonecodex@{session.name}.service"])
         if session.proxy_enabled:
             run(["systemctl", "--user", "enable", "--now", f"phonecodex-proxy@{session.name}.service"])
@@ -365,7 +368,7 @@ def create_session(args: argparse.Namespace, *, codex: bool = False, expose: boo
         die(f"--mode must be one of: {', '.join(sorted(DEPLOYMENT_MODES))}")
 
     workdir = Path(args.directory or os.getcwd()).expanduser()
-    if expose and not args.directory:
+    if expose and not args.directory and command_exists("tmux"):
         result = subprocess.run(
             ["tmux", "display-message", "-p", "-t", name, "#{pane_current_path}"],
             check=False,
@@ -425,6 +428,7 @@ def create_session(args: argparse.Namespace, *, codex: bool = False, expose: boo
     print(f"{session.name}  {session_url(session)}  {session.workdir}")
     if generated_password:
         print(f"generated proxy auth: {auth_user}:{generated_password}")
+        maybe_write_generated_env(auth_user, generated_password)
 
 
 def cmd_install(args: argparse.Namespace) -> None:
@@ -461,11 +465,13 @@ def cmd_url(args: argparse.Namespace) -> None:
 def basic_auth_header(username: str, password: str) -> str:
     import base64
 
-    raw = f"{username}:{password}".encode("utf-8")
+    raw = f"{username}:{password}".encode()
     return "Basic " + base64.b64encode(raw).decode("ascii")
 
 
-def request_text(url: str, *, password: str = "", username: str = "phonecodex", data: dict[str, object] | None = None) -> tuple[int, str]:
+def request_text(
+    url: str, *, password: str = "", username: str = "phonecodex", data: dict[str, object] | None = None
+) -> tuple[int, str]:
     body = None
     request = urllib.request.Request(url)
     if password:
@@ -495,6 +501,17 @@ def wait_for_port(port: int, timeout: float = 8) -> bool:
         except OSError:
             time.sleep(0.1)
     return False
+
+
+def api_check_url(session: SessionConfig) -> str:
+    if session.proxy_enabled:
+        return session_url(session).rstrip("/") + "/mobile-toolbar.js"
+    host = session.api_bind_host
+    if not host or host in {"0.0.0.0", "::"}:
+        host = "127.0.0.1" if session.mode == "local" else display_host()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{session.index_port}/mobile-toolbar.js"
 
 
 def print_checks(checks: list[tuple[str, bool, str]]) -> None:
@@ -553,11 +570,22 @@ def cmd_verify_local_test(args: argparse.Namespace) -> None:
             checks.append(("tmux session exists", True, name))
 
             for command in [
-                [sys.executable, "-m", "phonecodex", "serve-index", "--bind-host", "127.0.0.1", "--port", str(index_port)],
+                [
+                    sys.executable,
+                    "-m",
+                    "phonecodex",
+                    "serve-index",
+                    "--bind-host",
+                    "127.0.0.1",
+                    "--port",
+                    str(index_port),
+                ],
                 [sys.executable, "-m", "phonecodex", "run-session", name],
                 [sys.executable, "-m", "phonecodex", "run-proxy", name],
             ]:
-                processes.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env))
+                processes.append(
+                    subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+                )
 
             checks.append(("API port listening", wait_for_port(index_port), str(index_port)))
             checks.append(("ttyd port listening", wait_for_port(port), str(port)))
@@ -569,7 +597,9 @@ def cmd_verify_local_test(args: argparse.Namespace) -> None:
             status, html = request_text(base + "/", username="phonecodex", password=password)
             checks.append(("with-auth proxy returns 200", status == 200, str(status)))
             checks.append(("HTML includes toolbar", "pcx-toolbar" in html and "pcx-paste-ask" in html, base + "/"))
-            checks.append(("HTML API base is location.origin", "window.PHONECODEX_API_BASE = location.origin" in html, base + "/"))
+            checks.append(
+                ("HTML API base is location.origin", "window.PHONECODEX_API_BASE = location.origin" in html, base + "/")
+            )
 
             status, body = request_text(base + "/api/session?port=443", username="phonecodex", password=password)
             session_payload = json.loads(body) if status == 200 else {}
@@ -608,7 +638,9 @@ def cmd_verify_local_test(args: argparse.Namespace) -> None:
                     process.wait(timeout=4)
                 except subprocess.TimeoutExpired:
                     process.kill()
-            subprocess.run(["tmux", "kill-session", "-t", name], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(
+                ["tmux", "kill-session", "-t", name], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
             if old_config is None:
                 os.environ.pop("PHONECODEX_CONFIG_DIR", None)
             else:
@@ -632,26 +664,35 @@ def cmd_verify(args: argparse.Namespace) -> None:
         ("index contains inline toolbar", "pcx-toolbar" in index_html and "pcx-paste-ask" in index_html, str(index)),
         ("index pins session name", session.name in index_html, session.name),
         ("toolbar has Paste/Insert/Ask", all(token in toolbar for token in ["Paste", "Insert", "Ask"]), ""),
-        ("toolbar has arrow keys", all(token in toolbar for token in ['sendKey("up")', 'sendKey("down")', 'sendKey("left")', 'sendKey("right")']), ""),
+        (
+            "toolbar has arrow keys",
+            all(
+                token in toolbar
+                for token in ['sendKey("up")', 'sendKey("down")', 'sendKey("left")', 'sendKey("right")']
+            ),
+            "",
+        ),
     ]
     if session.proxy_enabled:
         checks.append(("proxy configured", bool(session.proxy_port), str(session.proxy_port)))
         checks.append(("proxy API base is origin", "location.origin" in index_html, "location.origin"))
     if not args.skip_network:
         urls = [(session_url(session), "running page contains toolbar")]
-        api_url = session_url(session).rstrip("/") + "/mobile-toolbar.js" if session.proxy_enabled else f"http://{display_host()}:{session.index_port}/mobile-toolbar.js"
-        urls.append((api_url, "toolbar API endpoint serves buttons"))
+        urls.append((api_check_url(session), "toolbar API endpoint serves buttons"))
         for url, label in urls:
             try:
                 request = urllib.request.Request(url)
-                if session.auth_username and args.auth_password:
-                    request.add_header("Authorization", basic_auth_header(session.auth_username, args.auth_password))
+                if args.auth_password:
+                    request.add_header(
+                        "Authorization",
+                        basic_auth_header(session.auth_username or DEFAULT_AUTH_USER, args.auth_password),
+                    )
                 with urllib.request.urlopen(request, timeout=2) as response:
                     page = response.read(2_000_000).decode("utf-8", errors="replace")
                 checks.append((label, "pcx-toolbar" in page, url))
             except (OSError, urllib.error.URLError) as error:
                 detail = f"{url} ({error})"
-                if session.auth_username and not args.auth_password:
+                if session.proxy_enabled and not args.auth_password:
                     detail += " - pass --auth-password for authenticated proxies"
                 checks.append((label.replace("contains", "reachable"), False, detail))
     print_checks(checks)
@@ -721,7 +762,12 @@ def update_proxy_session(
     proxy_bind_host: str = "127.0.0.1",
     generate_auth: bool = False,
 ) -> SessionConfig:
-    selected_proxy_port = proxy_port or getattr(args, "proxy_port", None) or session.proxy_port or choose_proxy_port(session, proxy_bind_host)
+    selected_proxy_port = (
+        proxy_port
+        or getattr(args, "proxy_port", None)
+        or session.proxy_port
+        or choose_proxy_port(session, proxy_bind_host)
+    )
     auth_user, auth_hash, generated_password = configure_proxy_auth(session, args, generate_if_missing=generate_auth)
     updated = SessionConfig(
         **{
@@ -746,7 +792,9 @@ def update_proxy_session(
 def cmd_proxy_run(args: argparse.Namespace) -> None:
     session = read_session(args.name)
     if args.proxy_port or args.auth_user or args.auth_password or args.auth_password_env:
-        session = update_proxy_session(session, args, proxy_bind_host=args.bind_host or session.proxy_bind_host or "127.0.0.1")
+        session = update_proxy_session(
+            session, args, proxy_bind_host=args.bind_host or session.proxy_bind_host or "127.0.0.1"
+        )
     serve_proxy(session.name, args.bind_host, args.proxy_port)
 
 
@@ -812,6 +860,12 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             print("WSL2: systemd user services require WSL systemd=true; otherwise use foreground commands.")
     if platform.system().lower() == "windows":
         print("warning: native Windows is limited; WSL2 is the supported path.")
+    for session in all_sessions():
+        if needs_rehash(session.auth_password_hash):
+            print(
+                f"note: session {session.name} stores an old unsalted password hash; "
+                "its proxy upgrades it to scrypt on the next successful login"
+            )
 
 
 def cmd_auth(args: argparse.Namespace) -> None:
@@ -844,7 +898,9 @@ def cmd_deploy(args: argparse.Namespace) -> None:
     if args.kind == "local":
         proxy_enabled = bool(args.proxy or getattr(args, "proxy_port", None))
         proxy_port = args.proxy_port or (choose_proxy_port(session, "127.0.0.1") if proxy_enabled else 0)
-        auth_user, auth_hash, generated_password = configure_proxy_auth(session, args, generate_if_missing=proxy_enabled and bool(args.generate_auth))
+        auth_user, auth_hash, generated_password = configure_proxy_auth(
+            session, args, generate_if_missing=proxy_enabled and bool(args.generate_auth)
+        )
         session = SessionConfig(
             **{
                 **session.__dict__,
@@ -869,7 +925,9 @@ def cmd_deploy(args: argparse.Namespace) -> None:
     if args.kind == "tailscale":
         dns_name = args.hostname or tailscale_dns_name()
         ip_addr = tailscale_ip()
-        wants_proxy = bool(args.serve or args.proxy_port or args.auth_user or args.auth_password or args.auth_password_env)
+        wants_proxy = bool(
+            args.serve or args.proxy_port or args.auth_user or args.auth_password or args.auth_password_env
+        )
         if args.serve or wants_proxy:
             if not command_exists("tailscale"):
                 die("tailscale command not found")
@@ -984,7 +1042,9 @@ def cmd_deploy_cloudflare_multi(args: argparse.Namespace) -> None:
         hostname = hostname_for_session(args.host_pattern or "", args.base_hostname or "", idx)
         existing = read_session(name) if session_path(name).exists() else None
         port = (args.start_port + idx - 1) if args.start_port else choose_port(existing, "127.0.0.1")
-        proxy_port = (args.start_proxy_port + idx - 1) if args.start_proxy_port else choose_proxy_port(existing, "127.0.0.1")
+        proxy_port = (
+            (args.start_proxy_port + idx - 1) if args.start_proxy_port else choose_proxy_port(existing, "127.0.0.1")
+        )
         auth_user, auth_hash, generated_password = configure_proxy_auth(
             existing
             or SessionConfig(
@@ -1114,7 +1174,9 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("name", nargs="?")
     verify.add_argument("--skip-network", action="store_true")
     verify.add_argument("--auth-password", help="password for authenticated proxy network checks")
-    verify.add_argument("--local-test", action="store_true", help="run a full temporary tmux/ttyd/proxy integration test")
+    verify.add_argument(
+        "--local-test", action="store_true", help="run a full temporary tmux/ttyd/proxy integration test"
+    )
     verify.set_defaults(func=cmd_verify)
 
     attach = sub.add_parser("attach", help="attach to a configured tmux session")
@@ -1220,7 +1282,9 @@ def build_parser() -> argparse.ArgumentParser:
     cloudflare.add_argument("name")
     cloudflare.add_argument("--hostname")
     cloudflare.add_argument("--tunnel", required=True)
-    cloudflare.add_argument("--config", "--cloudflared-config", default=str(Path.home() / ".cloudflared" / "config.yml"))
+    cloudflare.add_argument(
+        "--config", "--cloudflared-config", default=str(Path.home() / ".cloudflared" / "config.yml")
+    )
     cloudflare.add_argument("--proxy-port", type=int)
     cloudflare.add_argument("--auth-user")
     cloudflare.add_argument("--auth-password")

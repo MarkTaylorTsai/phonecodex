@@ -1,0 +1,31 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Include the command you ran and its output. Remove passwords and host names you do not want public.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Deployment mode
+      options: [local, tailscale, cloudflare]
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `phonecodex doctor` and `phonecodex --version`
+      render: text
+  - type: input
+    id: os
+    attributes:
+      label: Operating system (and WSL version if any)

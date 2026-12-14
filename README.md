@@ -1,5 +1,9 @@
 # PhoneCodex
 
+[![CI](https://github.com/MarkTaylorTsai/phonecodex/actions/workflows/ci.yml/badge.svg)](https://github.com/MarkTaylorTsai/phonecodex/actions/workflows/ci.yml)
+![Python 3.10–3.13](https://img.shields.io/badge/python-3.10%E2%80%933.13-blue)
+![Typed: mypy strict](https://img.shields.io/badge/typed-mypy%20strict-informational)
+
 PhoneCodex exposes `tmux` and Codex-style terminal sessions to a phone through
 `ttyd`, with a mobile toolbar for cursor keys, control keys, capture, copy, and
 phone clipboard paste.
@@ -25,9 +29,17 @@ Do not directly publish raw `ttyd` or the raw API server.
 ```bash
 git clone https://github.com/MarkTaylorTsai/phonecodex.git
 cd phonecodex
-python3 -m pip install --user .
+pipx install .
 phonecodex doctor
 ```
+
+`pipx` is recommended because Debian 12+, Ubuntu 23.04+, and Homebrew Python refuse
+`pip install --user` (PEP 668). Where that still works, `python3 -m pip install --user .`
+is fine too. `scripts/install-linux.sh` and `scripts/install-macos.sh` install the
+system tools that your package manager has (tmux, ttyd, and optionally tailscale and
+cloudflared), install PhoneCodex with pipx, run `phonecodex doctor`, and install the
+services. Set `PHONECODEX_INSTALL_MODE=local` to install local-mode services instead.
+On Debian/Ubuntu, Tailscale comes from Tailscale's own package repository.
 
 Optional but recommended for proxy/public deployments:
 
@@ -203,6 +215,7 @@ phonecodex auth init [--user phonecodex] [--generate] [--auth-password-env ENV]
 phonecodex install [--mode local|tailscale|cloudflare]
 phonecodex add NAME [DIR] [--mode MODE] [--proxy] [--port PORT] [--proxy-port PORT]
 phonecodex codex NAME [DIR] [--mode MODE] [--proxy]
+phonecodex expose NAME [DIR] [--mode MODE] [--proxy]
 phonecodex list
 phonecodex url NAME
 phonecodex verify NAME [--auth-password PASS]
@@ -214,11 +227,15 @@ phonecodex proxy run NAME [--proxy-port PORT] [--auth-password-env ENV]
 phonecodex proxy install-service NAME [--proxy-port PORT] [--generate-auth]
 phonecodex proxy verify NAME [--auth-password PASS]
 phonecodex service install|start|stop|restart|status|logs [NAME]
-phonecodex deploy local NAME [--proxy] [--proxy-port PORT]
-phonecodex deploy tailscale NAME [--hostname HOST] [--serve] [--proxy-port PORT]
+phonecodex deploy local NAME [--proxy] [--proxy-port PORT] [--generate-auth]
+phonecodex deploy tailscale NAME [--hostname HOST] [--serve] [--proxy-port PORT] [--generate-auth]
 phonecodex deploy cloudflare NAME --hostname HOST --tunnel TUNNEL [--route-dns]
 phonecodex deploy cloudflare multi --tunnel TUNNEL --base-hostname HOST --count N
+phonecodex --version
 ```
+
+`expose` publishes a tmux session that already exists; without `DIR` it uses the
+pane's current directory.
 
 Backward-compatible service entry points remain:
 
@@ -246,6 +263,37 @@ Recommended public/private proxy architecture:
 - Cloudflare/Tailscale: points to the proxy
 - auth: Basic Auth at the proxy layer or stronger auth in front of it
 
+Built-in protections:
+
+- the proxy rejects requests whose `Origin` is not its own public origin, so a web
+  page cannot use your cached Basic credentials to reach the terminal or API;
+- the toolbar API only answers pages PhoneCodex serves (a session's ttyd or proxy
+  port on the same host, or its public URL) and returns `403` to other origins;
+- a Cloudflare-mode proxy refuses to start without a password, and other proxies
+  print a warning when they run without one;
+- a password set without a user name uses the user name `phonecodex`;
+- proxy passwords are stored as salted scrypt hashes. Session files written by
+  PhoneCodex 0.3 or earlier hold an unsalted SHA-256 hash; it keeps working and the
+  proxy replaces it with a scrypt hash after the next successful login
+  (`phonecodex doctor` lists sessions that still have an old hash);
+- the toolbar API refuses requests whose `Host` header is not one of this machine's
+  names, which blocks DNS-rebinding pages. Accepted hosts are IP addresses,
+  `localhost`, the machine's hostname and Tailscale MagicDNS name, each session's
+  public URL or Cloudflare hostname, and anything listed in `PHONECODEX_ALLOWED_HOSTS`.
+
+### Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `PHONECODEX_AUTH_USER` | Proxy Basic-auth user name (default `phonecodex`) |
+| `PHONECODEX_AUTH_PASSWORD` | Proxy Basic-auth password; usually kept in `~/.config/phonecodex/env` (chmod 600) |
+| `PHONECODEX_ALLOWED_HOSTS` | Extra comma-separated host names the toolbar API should answer, e.g. a custom DNS alias |
+| `PHONECODEX_CONFIG_DIR` | Override the config directory (default `~/.config/phonecodex`) |
+| `PHONECODEX_ENV_FILE` | Override the env file path |
+| `PHONECODEX_SERVICE_PATH` | `PATH` used by generated systemd/launchd services |
+
+See `examples/phonecodex-env.example`.
+
 ## Troubleshooting
 
 See [docs/troubleshooting.md](docs/troubleshooting.md).
@@ -258,6 +306,32 @@ phonecodex verify NAME --auth-password "$PHONECODEX_AUTH_PASSWORD"
 phonecodex verify --local-test
 ```
 
+## Development
+
+```bash
+python3 -m pip install -e '.[dev]'
+make check      # ruff lint + format check, mypy --strict, pytest
+```
+
+| Command | What it does |
+| --- | --- |
+| `make check` | Everything the CI lint and test jobs run |
+| `make test` | pytest (unit tests and in-process proxy/API integration tests) |
+| `make cov` | pytest with a branch-coverage report |
+| `make lint` | `ruff check` and `ruff format --check` |
+| `make format` | Apply ruff fixes and formatting |
+| `make typecheck` | `mypy --strict` on `src/` |
+| `make build` | Build the sdist and wheel |
+
+The test suite includes an in-process integration test that runs the real API
+server and proxy against a fake ttyd backend. CI also builds the wheel, installs
+it in a clean venv, and runs `phonecodex verify --local-test` with real tmux and
+ttyd on Ubuntu 24.04.
+
+PhoneCodex drives tmux sessions on the host, so it is not shipped as a Docker image.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+
 ## Project Layout
 
 ```text
@@ -265,10 +339,13 @@ src/phonecodex/
   cli.py       # CLI, service install, deploy commands, verification
   config.py    # config paths, sessions, ports, env file helpers
   deploy.py    # Cloudflare ingress and multi-session helpers
+  passwords.py # salted scrypt password hashing (reads old SHA-256 hashes)
   proxy.py     # authenticated HTTP/WebSocket reverse proxy
   server.py    # index page, toolbar API, tmux key/paste/capture
   services.py  # systemd and launchd templates
   toolbar.py   # injected mobile toolbar JavaScript
+scripts/       # install-linux.sh, install-macos.sh, install-windows.ps1
+tests/         # unit tests and in-process proxy/API integration tests
 ```
 
 ## License

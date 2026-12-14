@@ -18,13 +18,15 @@ Open Ubuntu:
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-pip tmux tailscale
-sudo apt install -y ttyd  # if available in your apt repository
+sudo apt install -y git
 git clone https://github.com/MarkTaylorTsai/phonecodex.git
 cd phonecodex
-python3 -m pip install --user .
-phonecodex doctor
+scripts/install-linux.sh
 ```
+
+`install-linux.sh` installs python3, pipx, tmux and ttyd (when your apt
+repository has it), installs PhoneCodex, runs `phonecodex doctor`, and installs the
+services. Install Tailscale from https://tailscale.com/download/linux.
 
 Install `cloudflared` separately if you need Cloudflare named tunnels.
 

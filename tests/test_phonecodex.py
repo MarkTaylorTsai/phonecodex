@@ -10,8 +10,16 @@ from pathlib import Path
 from unittest import mock
 
 from phonecodex import cli, server
-from phonecodex.config import SessionConfig, env_file_path, parse_env_file, read_session, session_path, write_session
-from phonecodex.config import ensure_env_file
+from phonecodex.config import (
+    SessionConfig,
+    ensure_env_file,
+    env_file_path,
+    parse_env_file,
+    read_session,
+    session_path,
+    write_session,
+)
+from phonecodex.passwords import verify_password
 from phonecodex.proxy import ProxyHandler, hash_password, verify_basic_auth
 
 
@@ -168,7 +176,7 @@ class PhoneCodexTests(unittest.TestCase):
         session = read_session("envpass")
 
         self.assertEqual(session.auth_username, "phonecodex")
-        self.assertEqual(session.auth_password_hash, hash_password("from-env"))
+        self.assertTrue(verify_password("from-env", session.auth_password_hash))
 
     def test_generated_deploy_auth_fills_empty_env_file(self) -> None:
         ensure_env_file("phonecodex", "")

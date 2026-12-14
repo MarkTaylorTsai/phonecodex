@@ -16,22 +16,26 @@ Install examples:
 
 ```bash
 # Fedora
-sudo dnf install -y python3 python3-pip tmux ttyd tailscale
+sudo dnf install -y python3 python3-pip pipx tmux ttyd
 
 # Debian/Ubuntu, if ttyd exists in your release
 sudo apt update
-sudo apt install -y python3 python3-pip tmux ttyd tailscale
+sudo apt install -y python3 python3-pip pipx tmux ttyd
 
 # Arch
-sudo pacman -S --needed python tmux ttyd tailscale
+sudo pacman -S --needed python python-pipx tmux ttyd tailscale
 ```
+
+On Fedora and Debian/Ubuntu, install Tailscale from Tailscale's own package
+repository (https://tailscale.com/download/linux). `scripts/install-linux.sh` does
+all of this, skipping packages your repositories do not have.
 
 Install PhoneCodex:
 
 ```bash
 git clone https://github.com/MarkTaylorTsai/phonecodex.git
 cd phonecodex
-python3 -m pip install --user .
+pipx install .                      # or: python3 -m pip install --user .
 phonecodex doctor
 ```
 
