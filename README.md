@@ -25,9 +25,17 @@ Do not directly publish raw `ttyd` or the raw API server.
 ```bash
 git clone https://github.com/MarkTaylorTsai/phonecodex.git
 cd phonecodex
-python3 -m pip install --user .
+pipx install .
 phonecodex doctor
 ```
+
+`pipx` is recommended because Debian 12+, Ubuntu 23.04+, and Homebrew Python refuse
+`pip install --user` (PEP 668). Where that still works, `python3 -m pip install --user .`
+is fine too. `scripts/install-linux.sh` and `scripts/install-macos.sh` install the
+system tools that your package manager has (tmux, ttyd, and optionally tailscale and
+cloudflared), install PhoneCodex with pipx, run `phonecodex doctor`, and install the
+services. Set `PHONECODEX_INSTALL_MODE=local` to install local-mode services instead.
+On Debian/Ubuntu, Tailscale comes from Tailscale's own package repository.
 
 Optional but recommended for proxy/public deployments:
 
@@ -203,6 +211,7 @@ phonecodex auth init [--user phonecodex] [--generate] [--auth-password-env ENV]
 phonecodex install [--mode local|tailscale|cloudflare]
 phonecodex add NAME [DIR] [--mode MODE] [--proxy] [--port PORT] [--proxy-port PORT]
 phonecodex codex NAME [DIR] [--mode MODE] [--proxy]
+phonecodex expose NAME [DIR] [--mode MODE] [--proxy]
 phonecodex list
 phonecodex url NAME
 phonecodex verify NAME [--auth-password PASS]
@@ -214,11 +223,15 @@ phonecodex proxy run NAME [--proxy-port PORT] [--auth-password-env ENV]
 phonecodex proxy install-service NAME [--proxy-port PORT] [--generate-auth]
 phonecodex proxy verify NAME [--auth-password PASS]
 phonecodex service install|start|stop|restart|status|logs [NAME]
-phonecodex deploy local NAME [--proxy] [--proxy-port PORT]
-phonecodex deploy tailscale NAME [--hostname HOST] [--serve] [--proxy-port PORT]
+phonecodex deploy local NAME [--proxy] [--proxy-port PORT] [--generate-auth]
+phonecodex deploy tailscale NAME [--hostname HOST] [--serve] [--proxy-port PORT] [--generate-auth]
 phonecodex deploy cloudflare NAME --hostname HOST --tunnel TUNNEL [--route-dns]
 phonecodex deploy cloudflare multi --tunnel TUNNEL --base-hostname HOST --count N
+phonecodex --version
 ```
+
+`expose` publishes a tmux session that already exists; without `DIR` it uses the
+pane's current directory.
 
 Backward-compatible service entry points remain:
 
@@ -246,6 +259,16 @@ Recommended public/private proxy architecture:
 - Cloudflare/Tailscale: points to the proxy
 - auth: Basic Auth at the proxy layer or stronger auth in front of it
 
+Built-in protections:
+
+- the proxy rejects requests whose `Origin` is not its own public origin, so a web
+  page cannot use your cached Basic credentials to reach the terminal or API;
+- the toolbar API only answers pages PhoneCodex serves (a session's ttyd or proxy
+  port on the same host, or its public URL) and returns `403` to other origins;
+- a Cloudflare-mode proxy refuses to start without a password, and other proxies
+  print a warning when they run without one;
+- a password set without a user name uses the user name `phonecodex`.
+
 ## Troubleshooting
 
 See [docs/troubleshooting.md](docs/troubleshooting.md).
@@ -258,6 +281,18 @@ phonecodex verify NAME --auth-password "$PHONECODEX_AUTH_PASSWORD"
 phonecodex verify --local-test
 ```
 
+## Development
+
+```bash
+python3 -m pip install -e '.[dev]'
+python3 -m pyflakes src tests
+python3 -m pytest -q
+```
+
+The test suite includes an in-process integration test that runs the real API
+server and proxy against a fake ttyd backend. CI also runs
+`phonecodex verify --local-test` with real tmux and ttyd.
+
 ## Project Layout
 
 ```text
@@ -269,6 +304,8 @@ src/phonecodex/
   server.py    # index page, toolbar API, tmux key/paste/capture
   services.py  # systemd and launchd templates
   toolbar.py   # injected mobile toolbar JavaScript
+scripts/       # install-linux.sh, install-macos.sh, install-windows.ps1
+tests/         # unit tests and in-process proxy/API integration tests
 ```
 
 ## License

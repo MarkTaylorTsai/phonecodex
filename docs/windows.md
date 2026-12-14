@@ -19,21 +19,22 @@ Open Ubuntu and install dependencies:
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-pip tmux tailscale
+sudo apt install -y python3 python3-pip pipx tmux
 
 # If your distro has ttyd:
 sudo apt install -y ttyd
 ```
 
 If `ttyd` is not available in your apt repository, install it from the upstream
-release package or another trusted package source before continuing.
+release package or another trusted package source before continuing. Install
+Tailscale from Tailscale's own repository: https://tailscale.com/download/linux.
 
 Install PhoneCodex:
 
 ```bash
 git clone https://github.com/MarkTaylorTsai/phonecodex.git
 cd phonecodex
-python3 -m pip install --user .
+pipx install .                      # or: python3 -m pip install --user .
 phonecodex doctor
 phonecodex verify --local-test
 ```

@@ -35,6 +35,29 @@ The proxy must route:
 terminal HTTP/WS    -> ttyd
 ```
 
+## API or Proxy Returns `403`
+
+Cause: the request came from a page whose `Origin` PhoneCodex does not serve. The
+API only answers a session's own ttyd/proxy port on the same host or its public
+URL, and the proxy only answers its own public origin.
+
+Fix:
+
+- open the terminal from the URL that `phonecodex url NAME` prints;
+- if a tunnel or reverse proxy changes the host name, set the session's public URL
+  (`--public-url` or `--cloudflare-hostname`) to the address the phone uses.
+
+## Proxy Returns `502`
+
+Cause: the proxy is running but `ttyd` or the API server behind it is not.
+
+Fix:
+
+```bash
+phonecodex service status NAME
+phonecodex service restart NAME
+```
+
 ## Page Loads But Terminal Reconnects
 
 Cause: `ttyd` built-in auth can allow the HTML to load while blocking `/token`

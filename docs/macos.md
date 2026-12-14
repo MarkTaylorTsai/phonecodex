@@ -15,7 +15,7 @@ macOS is a fully supported PhoneCodex platform.
 Install with Homebrew:
 
 ```bash
-brew install python tmux ttyd tailscale
+brew install python pipx tmux ttyd tailscale
 brew install cloudflared
 ```
 
@@ -24,7 +24,7 @@ Install PhoneCodex:
 ```bash
 git clone https://github.com/MarkTaylorTsai/phonecodex.git
 cd phonecodex
-python3 -m pip install --user .
+pipx install .                      # or: python3 -m pip install --user .
 phonecodex doctor
 ```
 

@@ -61,7 +61,10 @@ class CliTests(ConfigDirTestCase):
                     if any(arg.isupper() or "[" in arg or "|" in arg for arg in argv):
                         continue  # reference syntax such as NAME or [--mode MODE]
                     with self.subTest(doc=doc.name, line=line):
-                        parser.parse_args(argv)
+                        try:
+                            parser.parse_args(argv)
+                        except SystemExit as exit_info:  # --version and --help exit 0
+                            self.assertEqual(exit_info.code, 0)
                     checked += 1
         self.assertGreater(checked, 30)
 

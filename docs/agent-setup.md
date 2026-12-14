@@ -20,7 +20,7 @@ If the repo is not installed yet:
 ```bash
 git clone https://github.com/MarkTaylorTsai/phonecodex.git
 cd phonecodex
-python3 -m pip install --user .
+pipx install .   # or python3 -m pip install --user . where PEP 668 allows it
 phonecodex doctor
 phonecodex verify --local-test
 ```
